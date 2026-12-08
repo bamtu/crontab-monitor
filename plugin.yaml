@@ -1,0 +1,7 @@
+name: crontab-monitor
+version: 0.1.0
+description: "Show the crontab jobs (crontab -l) of the Hermes host in the Webapp/Desktop, with a plain-language explanation of each schedule and command. Read-only."
+author: "crontab-monitor contributors"
+provides_tools:
+  - crontab_list
+  - crontab_explain
