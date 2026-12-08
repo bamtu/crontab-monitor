@@ -32,8 +32,9 @@ CRONTAB_LIST_SCHEMA = {
     "name": "crontab_list",
     "description": (
         "List the cron jobs on the Hermes host (same as `crontab -l`, optionally plus "
-        "/etc/crontab and /etc/cron.d). Each job comes with a Korean description of its "
-        "schedule and command, its next run times and lint warnings. Read-only."
+        "/etc/crontab and /etc/cron.d). Each job comes with a plain-English description of its "
+        "schedule and command, next run times, last run and failure status from the cron log, "
+        "and lint warnings. Read-only."
     ),
     "parameters": {
         "type": "object",
@@ -51,7 +52,7 @@ CRONTAB_LIST_SCHEMA = {
 
 CRONTAB_EXPLAIN_SCHEMA = {
     "name": "crontab_explain",
-    "description": "Explain one crontab line (e.g. '0 3 * * * /backup.sh') or a bare schedule ('*/5 * * * *'): meaning in Korean and next run times.",
+    "description": "Explain one crontab line (e.g. '0 3 * * * /backup.sh') or a bare schedule ('*/5 * * * *'): what it means and its next run times.",
     "parameters": {
         "type": "object",
         "properties": {"line": {"type": "string", "description": "The crontab line or schedule."}},
@@ -90,18 +91,18 @@ def _slash_crontab(raw_args: str) -> str:
         # `/crontab */5 * * * *` → explain it
         r = core.explain_line(arg)
         if r.get("error"):
-            return f"해석 실패: {r['error']}"
+            return f"Could not parse: {r['error']}"
         runs = ", ".join(x[:16].replace("T", " ") for x in r.get("next_runs", [])[:3])
-        out = f"⏰ {r.get('schedule_text', '')}"
+        out = f"When: {r.get('schedule_text', '')}"
         if r.get("command_text"):
-            out += f"\n▶ {r['command_text']}"
+            out += f"\nWhat: {r['command_text']}"
         if runs:
-            out += f"\n다음 실행: {runs}"
+            out += f"\nNext runs: {runs}"
         return out
     try:
         return core.format_text(core.collect(source=arg or "user", next_count=1))
     except Exception as e:
-        return f"crontab 조회 실패: {e}"
+        return f"Could not read crontab: {e}"
 
 
 def register(ctx):
@@ -110,5 +111,5 @@ def register(ctx):
     ctx.register_tool(name="crontab_explain", toolset="crontab-monitor",
                       schema=CRONTAB_EXPLAIN_SCHEMA, handler=_crontab_explain, emoji="⏰")
     ctx.register_command("crontab", _slash_crontab,
-                         description="크론탭 작업 목록 보기 (/crontab [user|system|all] 또는 /crontab <스케줄>)",
+                         description="List cron jobs (/crontab [user|system|all]) or explain a schedule (/crontab <schedule>)",
                          args_hint="[user|system|all|<schedule>]")

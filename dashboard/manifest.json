@@ -1,8 +1,8 @@
 {
   "name": "crontab-monitor",
   "label": "Crontab",
-  "description": "crontab -l 작업 목록과 실행 시각·명령 설명을 보여줍니다.",
+  "description": "Cron jobs of this host: schedules, failures, 7-day view, on/off.",
   "icon": "Clock",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "plugin_api.py"
 }

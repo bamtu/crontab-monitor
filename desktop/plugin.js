@@ -9,7 +9,7 @@ import {
   STATUSBAR_AREAS
 } from '@hermes/plugin-sdk'
 import { useState, useMemo } from 'react'
-import { jsx as _jsx, jsxs as _jsxs, Fragment } from 'react/jsx-runtime'
+import { jsx as _jsx, jsxs as _jsxs } from 'react/jsx-runtime'
 
 // React wants `key` as jsx()'s third argument, not inside props.
 const withKey = fn => (type, props) => {
@@ -30,22 +30,34 @@ const C = {
   stroke: 'var(--ui-stroke-secondary, rgba(127,127,127,.25))',
   accent: 'var(--ui-accent, #3b82f6)',
   warn: 'var(--ui-warning, #d97706)',
-  danger: 'var(--ui-danger, #dc2626)',
-  run: '#3b82f6'  // run time marks on the 24h bar (blue)
+  fail: '#e5484d',   // failed job border / text
+  run: '#3b82f6'     // run marks on the time bars (blue)
 }
 const mono = 'ui-monospace, SFMono-Regular, Menlo, monospace'
+const p2 = n => String(n).padStart(2, '0')
+const hm = m => `${p2(Math.floor(m / 60))}:${p2(m % 60)}`
 
-function fmtRun(iso) {
+// Times are shown in the server's wall-clock time (as written in the ISO
+// string), so they match the crontab even if the browser is in another zone.
+function fmtWhen(iso) {
   if (!iso) return ''
-  const d = new Date(iso)
-  const diff = Math.round((d.getTime() - Date.now()) / 60000)
-  let rel
-  if (diff < 1) rel = '곧'
-  else if (diff < 60) rel = `${diff}분 후`
-  else if (diff < 1440) rel = `${Math.floor(diff / 60)}시간 ${diff % 60}분 후`
-  else rel = `${Math.floor(diff / 1440)}일 후`
-  const p = n => String(n).padStart(2, '0')
-  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())} (${rel})`
+  const wall = `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))} ${iso.slice(11, 16)}`
+  const diff = Math.round((Date.parse(iso) - Date.now()) / 60000)
+  const abs = Math.abs(diff)
+  if (abs < 1) return `${wall} (now)`
+  let span
+  if (abs < 60) span = `${abs} min`
+  else if (abs < 1440) span = `${Math.floor(abs / 60)}h ${abs % 60}m`
+  else span = `${Math.floor(abs / 1440)}d ${Math.floor((abs % 1440) / 60)}h`
+  return `${wall} (${diff > 0 ? `in ${span}` : `${span} ago`})`
+}
+
+function serverNowMinute(data) {
+  if (!data || !data.generated_at) return null
+  const g = data.generated_at
+  const base = Number(g.slice(11, 13)) * 60 + Number(g.slice(14, 16))
+  const elapsed = Math.floor((Date.now() - Date.parse(g)) / 60000)
+  return (base + Math.max(0, elapsed)) % 1440
 }
 
 function Chip({ children, color }) {
@@ -58,15 +70,36 @@ function Chip({ children, color }) {
   })
 }
 
-const p2 = n => String(n).padStart(2, '0')
-const hm = m => `${p2(Math.floor(m / 60))}:${p2(m % 60)}`
+function FilterChip({ active, color, onClick, children }) {
+  const c = color || C.accent
+  return jsx('button', {
+    type: 'button', onClick, 'aria-pressed': active,
+    style: {
+      fontSize: 11, padding: '1px 8px', borderRadius: 999, cursor: 'pointer', whiteSpace: 'nowrap',
+      border: `1px solid ${active ? c : C.stroke}`, color: active ? c : (color || C.t3),
+      background: active ? `color-mix(in srgb, ${c} 12%, transparent)` : 'transparent'
+    },
+    children
+  })
+}
 
-// 24h bar: hour grid, a blue line per run today, a gray dashed line at "now".
-// marks: [{ m: minutesSinceMidnight, label?: string }]
-function DayBar({ marks, height = 18, showLabels = false }) {
-  const now = new Date()
-  const nowM = now.getHours() * 60 + now.getMinutes()
-  const many = marks.length > 300
+function Switch({ on, disabled, busy, title, onChange }) {
+  return jsx('button', {
+    type: 'button', role: 'switch', 'aria-checked': on, disabled: disabled || busy, title,
+    onClick: () => onChange(!on),
+    style: {
+      width: 30, height: 16, borderRadius: 999, padding: 2, flex: 'none', border: 0,
+      background: on ? C.accent : 'rgba(127,127,127,.35)',
+      opacity: disabled ? 0.4 : busy ? 0.6 : 1, cursor: disabled ? 'not-allowed' : 'pointer',
+      display: 'flex', justifyContent: on ? 'flex-end' : 'flex-start', transition: 'all .15s'
+    },
+    children: jsx('span', { style: { width: 12, height: 12, borderRadius: 999, background: '#fff', display: 'block' } })
+  })
+}
+
+// One 24h row: hour grid, a blue line per run, optional dashed "now" line.
+function DayRow({ runs, height, nowM, labels }) {
+  const many = runs.length > 300
   const grid = []
   for (let h = 0; h <= 24; h++) {
     grid.push(jsx('line', {
@@ -74,89 +107,144 @@ function DayBar({ marks, height = 18, showLabels = false }) {
       stroke: C.stroke, strokeWidth: 1, vectorEffect: 'non-scaling-stroke'
     }))
   }
-  const lines = marks.map((mk, i) => jsx('line', {
-    key: 'r' + i, x1: mk.m + 0.5, x2: mk.m + 0.5, y1: 2, y2: height - 2,
-    stroke: C.run, strokeWidth: many ? 1 : 2, vectorEffect: 'non-scaling-stroke',
-    children: many ? undefined : jsx('title', { children: `${hm(mk.m)}${mk.label ? ' · ' + mk.label : ''}` })
-  }))
-  return jsxs('div', {
-    style: { display: 'flex', flexDirection: 'column', gap: 2 },
+  return jsx('svg', {
+    viewBox: `0 0 1440 ${height}`, preserveAspectRatio: 'none', width: '100%', height,
+    style: { display: 'block', border: `1px solid ${C.stroke}`, borderRadius: 3, flex: 1, minWidth: 0 },
     children: [
-      jsx('svg', {
-        viewBox: `0 0 1440 ${height}`, preserveAspectRatio: 'none', width: '100%', height,
-        style: { display: 'block', border: `1px solid ${C.stroke}`, borderRadius: 4 },
-        children: [
-          ...grid,
-          ...lines,
-          jsx('line', {
-            key: 'now', x1: nowM, x2: nowM, y1: 0, y2: height, stroke: C.t3, strokeWidth: 1,
-            strokeDasharray: '3 2', vectorEffect: 'non-scaling-stroke',
-            children: jsx('title', { children: `지금 ${hm(nowM)}` })
-          })
-        ]
-      }),
-      showLabels && jsx('div', {
-        style: { position: 'relative', height: 14, fontSize: 10, color: C.t3 },
-        children: [0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => jsx('span', {
-          key: h,
-          style: {
-            position: 'absolute', left: `${(h / 24) * 100}%`, whiteSpace: 'nowrap',
-            transform: h === 0 ? 'none' : h === 24 ? 'translateX(-100%)' : 'translateX(-50%)'
-          },
-          children: `${h}시`
-        }))
+      ...grid,
+      ...runs.map((m, i) => jsx('line', {
+        key: 'r' + i, x1: m + 0.5, x2: m + 0.5, y1: 1, y2: height - 1,
+        stroke: C.run, strokeWidth: many ? 1 : 2, vectorEffect: 'non-scaling-stroke',
+        children: many ? undefined : jsx('title', { children: `${hm(m)}${labels && labels[i] ? ' · ' + labels[i] : ''}` })
+      })),
+      nowM != null && jsx('line', {
+        key: 'now', x1: nowM, x2: nowM, y1: 0, y2: height, stroke: C.t3, strokeWidth: 1,
+        strokeDasharray: '3 2', vectorEffect: 'non-scaling-stroke',
+        children: jsx('title', { children: `Now ${hm(nowM)}` })
       })
     ]
   })
 }
 
-function JobCard({ job }) {
+function HourAxis({ indent }) {
+  return jsx('div', {
+    style: { position: 'relative', height: 14, fontSize: 10, color: C.t3, marginLeft: indent },
+    children: [0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => jsx('span', {
+      key: h,
+      style: {
+        position: 'absolute', left: `${(h / 24) * 100}%`, whiteSpace: 'nowrap',
+        transform: h === 0 ? 'none' : h === 24 ? 'translateX(-100%)' : 'translateX(-50%)'
+      },
+      children: `${p2(h)}:00`
+    }))
+  })
+}
+
+// 7 rows × 24h. rows: [{ label, runs: [min], labels?: [str] }]; row 0 is today.
+function WeekGrid({ rows, rowHeight, labelWidth, nowM, axis }) {
+  return jsxs('div', {
+    style: { display: 'flex', flexDirection: 'column', gap: 2 },
+    children: [
+      ...rows.map((r, i) => jsxs('div', {
+        key: i, style: { display: 'flex', alignItems: 'center', gap: 6 },
+        children: [
+          jsx('div', {
+            style: { width: labelWidth, flex: 'none', fontSize: rowHeight < 10 ? 9 : 11, lineHeight: 1, color: C.t3, whiteSpace: 'nowrap' },
+            children: r.label
+          }),
+          jsx(DayRow, { runs: r.runs, labels: r.labels, height: rowHeight, nowM: i === 0 ? nowM : null })
+        ]
+      })),
+      axis && jsx(HourAxis, { indent: labelWidth + 6 })
+    ]
+  })
+}
+
+function JobCard({ ctx, job, week, nowM, onChanged }) {
   const [open, setOpen] = useState(false)
-  const dim = !job.enabled
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(null)
+  const failed = job.status === 'failed' || !!job.error
+
+  const toggle = async on => {
+    setBusy(true)
+    setErr(null)
+    try {
+      await ctx.rest('/toggle', { method: 'POST', body: { line_no: job.line_no, raw: job.raw, enabled: on } })
+      if (host.notify) host.notify({ kind: 'info', message: `Cron job ${on ? 'enabled' : 'disabled'}` })
+      await onChanged()
+    } catch (e) {
+      setErr(String((e && e.message) || e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return jsxs('div', {
     style: {
-      border: `1px solid ${job.error ? C.danger : C.stroke}`, borderRadius: 8,
-      padding: '10px 12px', opacity: dim ? 0.55 : 1, display: 'flex', flexDirection: 'column', gap: 6
+      border: failed ? `2px solid ${C.fail}` : `1px solid ${C.stroke}`, borderRadius: 8,
+      padding: failed ? '9px 11px' : '10px 12px', display: 'flex', flexDirection: 'column', gap: 6
     },
     children: [
-      job.label && jsx('div', { style: { fontSize: 12, color: C.t3 }, children: `# ${job.label}` }),
+      job.label && jsx('div', { style: { fontSize: 12, color: C.t3, opacity: job.enabled ? 1 : 0.6 }, children: `# ${job.label}` }),
       jsxs('div', {
-        style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' },
+        style: { display: 'flex', gap: 8, alignItems: 'center' },
         children: [
-          jsx('code', { style: { fontFamily: mono, fontSize: 13, color: C.accent, whiteSpace: 'nowrap' }, children: job.schedule || '—' }),
-          jsx('code', { style: { fontFamily: mono, fontSize: 13, color: C.t1, wordBreak: 'break-all', flex: 1 }, children: job.command }),
-          !job.enabled && jsx(Chip, { children: '비활성(주석)' }),
-          job.user && jsx(Chip, { children: job.user })
+          jsx(Switch, {
+            on: job.enabled, busy, disabled: !job.toggleable,
+            title: job.toggleable ? (job.enabled ? 'Disable (comment out)' : 'Enable') : 'System crontabs are read-only',
+            onChange: toggle
+          }),
+          jsxs('div', {
+            style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', flex: 1, minWidth: 0, opacity: job.enabled ? 1 : 0.55 },
+            children: [
+              jsx('code', { style: { fontFamily: mono, fontSize: 13, color: C.accent, whiteSpace: 'nowrap' }, children: job.schedule || '—' }),
+              jsx('code', { style: { fontFamily: mono, fontSize: 13, color: C.t1, wordBreak: 'break-all', flex: 1 }, children: job.command }),
+              !job.enabled && jsx(Chip, { children: 'Disabled' }),
+              job.user && jsx(Chip, { children: job.user })
+            ]
+          })
         ]
       }),
+      err && jsx('div', { style: { fontSize: 12, color: C.fail }, children: err }),
       job.error
-        ? jsx('div', { style: { fontSize: 13, color: C.danger }, children: `✗ 파싱 오류: ${job.error}` })
-        : jsxs(Fragment, {
+        ? jsx('div', { style: { fontSize: 13, color: C.fail }, children: `✗ Invalid line: ${job.error}` })
+        : jsxs('div', {
+          style: { display: 'flex', flexDirection: 'column', gap: 4, opacity: job.enabled ? 1 : 0.55 },
           children: [
+            job.enabled && job.status === 'failed' &&
+              jsx('div', { style: { fontSize: 13, color: C.fail, fontWeight: 600 }, children: `✗ Failed: ${job.failure}` }),
             jsx('div', { style: { fontSize: 13, color: C.t2 }, children: `⏰ ${job.schedule_text}` }),
             jsx('div', { style: { fontSize: 13, color: C.t2 }, children: `▶ ${job.command_text}` }),
-            job.enabled && job.next_runs.length > 0 &&
-              jsx('div', { style: { fontSize: 12, color: C.t3 }, children: `다음 실행: ${fmtRun(job.next_runs[0])}` }),
-            job.enabled && job.schedule !== '@reboot' && (job.today_runs.length > 0
-              ? jsx(DayBar, { marks: job.today_runs.map(m => ({ m })), height: 14 })
-              : jsx('div', { style: { fontSize: 12, color: C.t3 }, children: '오늘은 실행 안 함' }))
+            job.enabled && (job.last_run || job.next_runs.length > 0) && jsx('div', {
+              style: { fontSize: 12, color: C.t3 },
+              children: [
+                job.last_run && `Last run: ${fmtWhen(job.last_run)}`,
+                job.next_runs.length > 0 && `Next run: ${fmtWhen(job.next_runs[0])}`
+              ].filter(Boolean).join('  ·  ')
+            }),
+            job.enabled && job.schedule !== '@reboot' && week && jsx(WeekGrid, {
+              rowHeight: 6, labelWidth: 24, nowM,
+              rows: week.map((d, i) => ({ label: d.dow, runs: job.week_runs[i] || [] }))
+            })
           ]
         }),
-      job.warnings.map((w, i) => jsx('div', { key: i, style: { fontSize: 12, color: C.warn }, children: `⚠ ${w}` })),
+      job.warnings.map((w, i) => jsx('div', { key: 'w' + i, style: { fontSize: 12, color: C.warn }, children: `⚠ ${w}` })),
       !job.error && jsx('button', {
         type: 'button', onClick: () => setOpen(!open),
         style: { alignSelf: 'flex-start', fontSize: 12, color: C.t3, background: 'none', border: 0, padding: 0, cursor: 'pointer' },
-        children: open ? '▾ 접기' : '▸ 자세히'
+        children: open ? '▾ Less' : '▸ Details'
       }),
       open && jsxs('div', {
         style: { fontSize: 12, color: C.t3, display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 12 },
         children: [
-          jsx('div', { children: '명령 단계:' }),
+          jsx('div', { children: 'Steps:' }),
           ...job.command_steps.map((s, i) => jsx('div', { key: 's' + i, children: `${i + 1}. ${s}` })),
-          job.next_runs.length > 1 && jsx('div', { style: { marginTop: 4 }, children: '다음 실행 시각:' }),
-          ...(job.next_runs.length > 1 ? job.next_runs.map((r, i) => jsx('div', { key: 'r' + i, children: `· ${fmtRun(r)}` })) : []),
-          job.stdin && jsx('div', { children: `표준입력: ${job.stdin}` }),
-          jsx('div', { style: { fontFamily: mono }, children: `${job.source} : ${job.line_no}행` })
+          job.next_runs.length > 1 && jsx('div', { style: { marginTop: 4 }, children: 'Upcoming runs:' }),
+          ...(job.next_runs.length > 1 ? job.next_runs.map((r, i) => jsx('div', { key: 'r' + i, children: `· ${fmtWhen(r)}` })) : []),
+          job.runs_seen > 0 && jsx('div', { style: { marginTop: 4 }, children: `Cron log: ${job.runs_seen} runs, ${job.failures_seen} failed (last 7 days)` }),
+          job.stdin && jsx('div', { children: `stdin: ${job.stdin}` }),
+          jsx('div', { style: { fontFamily: mono }, children: `${job.source === 'user' ? 'crontab -l' : job.source}, line ${job.line_no}` })
         ]
       })
     ]
@@ -174,22 +262,10 @@ function useJobs(ctx, source) {
 function matchStatus(j, status) {
   if (status === 'active') return j.enabled && !j.error
   if (status === 'disabled') return !j.enabled
-  if (status === 'error') return !!j.error
+  if (status === 'failed') return j.status === 'failed'
+  if (status === 'invalid') return !!j.error
   if (status === 'warn') return j.warnings.length > 0
   return true
-}
-
-function FilterChip({ active, color, onClick, children }) {
-  const c = color || C.accent
-  return jsx('button', {
-    type: 'button', onClick, 'aria-pressed': active,
-    style: {
-      fontSize: 11, padding: '1px 8px', borderRadius: 999, cursor: 'pointer', whiteSpace: 'nowrap',
-      border: `1px solid ${active ? c : C.stroke}`, color: active ? c : (color || C.t3),
-      background: active ? `color-mix(in srgb, ${c} 12%, transparent)` : 'transparent'
-    },
-    children
-  })
 }
 
 function CrontabPage({ ctx }) {
@@ -197,6 +273,7 @@ function CrontabPage({ ctx }) {
   const [q, setQ] = useState('')
   const [status, setStatus] = useState('all')
   const { data, isLoading, error, refetch, isFetching } = useJobs(ctx, source)
+  const nowM = serverNowMinute(data)
 
   const groups = useMemo(() => {
     if (!data) return []
@@ -209,6 +286,17 @@ function CrontabPage({ ctx }) {
           .some(s => s && s.toLowerCase().includes(needle))))
     }))
   }, [data, q, status])
+
+  // Week grid: every active, valid job, whatever filter is picked.
+  const weekRows = useMemo(() => {
+    if (!data || !data.week) return []
+    const active = data.crontabs.flatMap(c => c.jobs.filter(j => j.enabled && !j.error && j.week_runs.length))
+    return data.week.map((d, i) => {
+      const runs = [], labels = []
+      active.forEach(j => (j.week_runs[i] || []).forEach(m => { runs.push(m); labels.push(j.label || j.command) }))
+      return { label: d.label, runs, labels }
+    })
+  }, [data])
 
   const s = data && data.summary
   const btn = active => ({
@@ -226,49 +314,46 @@ function CrontabPage({ ctx }) {
           jsx('div', { style: { fontSize: 16, fontWeight: 600, color: C.t1, marginRight: 8 }, children: 'Crontab Monitor' }),
           ...['user', 'system', 'all'].map(k => jsx('button', {
             key: k, type: 'button', style: btn(source === k), onClick: () => setSource(k),
-            children: { user: 'crontab -l', system: '/etc/cron*', all: '전체' }[k]
+            children: { user: 'crontab -l', system: '/etc/cron*', all: 'All' }[k]
           })),
           jsx('input', {
-            value: q, onChange: e => setQ(e.target.value), placeholder: '검색…',
+            value: q, onChange: e => setQ(e.target.value), placeholder: 'Search…',
             style: { fontSize: 12, padding: '3px 8px', borderRadius: 6, border: `1px solid ${C.stroke}`, background: 'transparent', color: C.t1, width: 160 }
           }),
-          jsx('button', { type: 'button', style: btn(false), onClick: () => refetch(), children: isFetching ? '…' : '새로고침' })
+          jsx('button', { type: 'button', style: btn(false), onClick: () => refetch(), children: isFetching ? '…' : 'Refresh' })
         ]
       }),
       s && jsxs('div', {
         style: { display: 'flex', gap: 8, flexWrap: 'wrap' },
         children: [
           ...[
-            ['all', `전체 ${s.total}`, null],
-            ['active', `활성 ${s.active}`, null],
-            s.disabled > 0 && ['disabled', `비활성 ${s.disabled}`, null],
-            s.errors > 0 && ['error', `오류 ${s.errors}`, C.danger],
-            s.warnings > 0 && ['warn', `경고 ${s.warnings}`, C.warn]
+            ['all', `All ${s.total}`, null],
+            ['active', `Active ${s.active}`, null],
+            s.disabled > 0 && ['disabled', `Disabled ${s.disabled}`, null],
+            s.failed > 0 && ['failed', `Failed ${s.failed}`, C.fail],
+            s.errors > 0 && ['invalid', `Invalid ${s.errors}`, C.fail],
+            s.warnings > 0 && ['warn', `Warnings ${s.warnings}`, C.warn]
           ].filter(Boolean).map(([k, text, color]) => jsx(FilterChip, {
             key: k, active: status === k, color, onClick: () => setStatus(k), children: text
           })),
-          s.next && jsx(Chip, { children: `다음: ${fmtRun(s.next.at)} · ${s.next.label || s.next.command}`.slice(0, 90) })
+          s.next && jsx(Chip, { children: `Next: ${fmtWhen(s.next.at)} · ${s.next.label || s.next.command}`.slice(0, 100) })
         ]
       }),
-      data && jsxs('div', {
+      weekRows.length > 0 && jsxs('div', {
         style: { display: 'flex', flexDirection: 'column', gap: 4 },
         children: [
-          jsx('div', { style: { fontSize: 12, color: C.t3 }, children: '오늘 24시간 실행 시각 — 활성 작업만 (파란 선: 실행, 회색 점선: 지금)' }),
-          jsx(DayBar, {
-            height: 28, showLabels: true,
-            marks: data.crontabs.flatMap(g => g.jobs.filter(j => j.enabled && !j.error)
-              .flatMap(j => j.today_runs.map(m => ({ m, label: j.label || j.command }))))
-          })
+          jsx('div', { style: { fontSize: 12, color: C.t3 }, children: 'Next 7 days — active jobs (blue: run, dashed: now)' }),
+          jsx(WeekGrid, { rows: weekRows, rowHeight: 16, labelWidth: 64, nowM, axis: true })
         ]
       }),
-      isLoading && jsx('div', { style: { color: C.t3, fontSize: 13 }, children: '불러오는 중…' }),
+      isLoading && jsx('div', { style: { color: C.t3, fontSize: 13 }, children: 'Loading…' }),
       error && jsx('div', {
-        style: { color: C.danger, fontSize: 13 },
-        children: `백엔드에 연결하지 못했습니다: ${error.message || error}. config.yaml 의 plugins.enabled 에 crontab-monitor 를 넣고 게이트웨이를 재시작했는지 확인하세요.`
+        style: { color: C.fail, fontSize: 13 },
+        children: `Could not reach the plugin backend: ${error.message || error}. Check that crontab-monitor is in plugins.enabled in config.yaml and restart the gateway.`
       }),
-      data && data.errors.map((e, i) => jsx('div', { key: 'e' + i, style: { color: C.danger, fontSize: 13 }, children: `${e.source}: ${e.error}` })),
+      data && data.errors.map((e, i) => jsx('div', { key: 'e' + i, style: { color: C.fail, fontSize: 13 }, children: `${e.source}: ${e.error}` })),
       data && s.total === 0 && data.errors.length === 0 &&
-        jsx('div', { style: { color: C.t3, fontSize: 13 }, children: '등록된 크론 작업이 없습니다.' }),
+        jsx('div', { style: { color: C.t3, fontSize: 13 }, children: 'No cron jobs found.' }),
       ...groups.filter(g => g.jobs.length > 0).map(g => jsxs('div', {
         key: g.source,
         style: { display: 'flex', flexDirection: 'column', gap: 8 },
@@ -280,16 +365,24 @@ function CrontabPage({ ctx }) {
               Object.keys(g.env || {}).length > 0 && `  ·  ${Object.entries(g.env).map(([k, v]) => `${k}=${v}`).join('  ')}`
             ]
           }),
-          ...g.jobs.map(j => jsx(JobCard, { key: `${g.source}:${j.line_no}`, job: j }))
+          ...g.jobs.map(j => jsx(JobCard, {
+            key: `${g.source}:${j.line_no}`, ctx, job: j, week: data.week, nowM, onChanged: refetch
+          }))
         ]
       })),
       data && data.run_parts && Object.keys(data.run_parts).length > 0 && jsxs('div', {
         style: { fontSize: 12, color: C.t3, display: 'flex', flexDirection: 'column', gap: 2 },
         children: [
-          jsx('div', { children: 'run-parts 디렉터리 (/etc/cron.*):' }),
-          ...Object.entries(data.run_parts).map(([k, v]) => jsx('div', { key: k, style: { fontFamily: mono }, children: `cron.${k}: ${v.join(', ') || '(비어 있음)'}` }))
+          jsx('div', { children: 'run-parts folders (/etc/cron.*):' }),
+          ...Object.entries(data.run_parts).map(([k, v]) => jsx('div', { key: k, style: { fontFamily: mono }, children: `cron.${k}: ${v.join(', ') || '(empty)'}` }))
         ]
       }),
+      data && jsx('div', {
+        style: { fontSize: 11, color: C.t3 },
+        children: data.history_source
+          ? `Run history from ${data.history_source}. Exit codes are logged only if cron runs with -L 5 or higher (Debian/Ubuntu).`
+          : 'No cron log found — last run and exit status are unavailable. Missing or non-executable scripts are still flagged.'
+      })
     ]
   })
 }
@@ -301,7 +394,7 @@ function NextChip({ ctx }) {
   return jsx('button', {
     type: 'button', onClick: () => host.navigate(PATH), title: next.command,
     style: { fontSize: 11, padding: '0 6px', color: C.t3, background: 'none', border: 0, cursor: 'pointer' },
-    children: `⏰ ${fmtRun(next.at)}`
+    children: `⏰ ${fmtWhen(next.at)}`
   })
 }
 
@@ -314,7 +407,7 @@ export default {
       { id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: PATH, label: 'Crontab', codicon: 'watch' } },
       {
         id: 'open', area: PALETTE_AREA,
-        data: { id: 'crontab-monitor.open', label: 'Open Crontab Monitor', keywords: ['cron', 'crontab', '크론'], run: () => host.navigate(PATH) }
+        data: { id: 'crontab-monitor.open', label: 'Open Crontab Monitor', keywords: ['cron', 'crontab', 'schedule'], run: () => host.navigate(PATH) }
       },
       { id: 'next', area: STATUSBAR_AREAS.right, order: 140, render: () => jsx(NextChip, { ctx }) }
     ])

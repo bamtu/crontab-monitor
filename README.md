@@ -1,30 +1,33 @@
 # crontab-monitor
 
-Hermes Webapp에서 crontab에 등록된 작업 목록을 보여주는 Hermes 플러그인입니다.
+A Hermes plugin that shows the cron jobs of the Hermes host in the Webapp.
 
-## 기능
+## Features
 
-- `crontab -l` 작업 목록 표시
-- 작업마다 실행 시각 설명 (예: `30 9 * * 1-5` → 평일(월~금) 09:30)
-- 작업마다 명령 설명
-- 다음 실행 시각, 주석 처리된 작업 표시, 설정 실수 경고
+- Job list from `crontab -l` (optionally `/etc/crontab` and `/etc/cron.d`)
+- Plain-English schedule for each job (e.g. `30 9 * * 1-5` → At 09:30 on weekdays)
+- Main action of each command (e.g. Run shell script /opt/backup.sh)
+- On/off switch per job
+- Failed jobs highlighted in red
+- 7-day × 24-hour view of when jobs run
+- Next run, last run and configuration warnings
 
-## 동작 범위
+## Scope
 
-- 읽기 전용입니다. crontab을 수정하거나 작업을 실행하지 않습니다.
-- 외부 네트워크 요청을 하지 않습니다.
-- Python 표준 라이브러리만 사용합니다.
+- The on/off switch only comments or uncomments one line of the gateway user's own crontab. It checks the line is unchanged first and keeps a backup of the previous crontab. System crontabs are read-only.
+- Run history is read from the local cron log.
+- No network requests. Python standard library only.
 
-## 구성
+## Files
 
-| 파일 | 역할 |
+| File | Purpose |
 |---|---|
-| `plugin.yaml`, `__init__.py` | 플러그인 정보, 에이전트 도구 등록 |
-| `crontab_core.py` | crontab 파싱과 설명 생성 |
-| `dashboard/` | Webapp이 호출하는 조회 API |
-| `desktop/plugin.js` | Webapp 화면 |
-| `tests/` | 테스트 |
+| `plugin.yaml`, `__init__.py` | Plugin manifest, agent tools |
+| `crontab_core.py` | Parsing, descriptions, run history, on/off |
+| `dashboard/` | API used by the Webapp |
+| `desktop/plugin.js` | Webapp page |
+| `tests/` | Tests |
 
-## 라이선스
+## License
 
 MIT
