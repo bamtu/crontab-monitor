@@ -83,6 +83,7 @@ class CronJob:
     command_steps: list[str] = field(default_factory=list)
     stdin: Optional[str] = None      # text after an unescaped %
     next_runs: list[str] = field(default_factory=list)
+    today_runs: list[int] = field(default_factory=list)  # minutes since 00:00 today
     warnings: list[str] = field(default_factory=list)
     error: Optional[str] = None
 
@@ -284,6 +285,18 @@ def next_runs(expr: str, count: int = 5, now: Optional[datetime] = None,
     return out
 
 
+def runs_on_day(expr: str, now: Optional[datetime] = None, tz: Optional[str] = None) -> list[int]:
+    """Minutes since midnight at which *expr* fires on today's date (for the 24h bar)."""
+    if expr.strip().lower() == "@reboot":
+        return []
+    minute, hour, dom, month, dow = parse_schedule(expr)
+    if now is None:
+        now = datetime.now(ZoneInfo(tz)) if (tz and ZoneInfo) else datetime.now().astimezone()
+    if now.month not in month.values or not _matches_day(now, dom, dow):
+        return []
+    return [h * 60 + m for h in hour.values for m in minute.values]
+
+
 def humanize_delta(target: datetime, now: Optional[datetime] = None) -> str:
     now = now or datetime.now(target.tzinfo)
     secs = int((target - now).total_seconds())
@@ -388,6 +401,8 @@ def _describe_segment(seg: str) -> Optional[str]:
     args = [t for t in toks[1:] if not t.startswith("-")]
     if base == "cd":
         main = f"{args[0] if args else '~'} 디렉터리로 이동"
+    elif base == "sleep":
+        main = f"{args[0] if args else ''}초 대기".lstrip("초 ") or "대기"
     elif re.match(r"python\d?(\.\d+)?$", base) and "-m" in toks:
         mod = toks[toks.index("-m") + 1] if toks.index("-m") + 1 < len(toks) else "?"
         main = f"Python 모듈 {mod} 실행"
@@ -470,7 +485,7 @@ def describe_command(cmd: str) -> dict[str, Any]:
         pending = ""
     if stdin is not None:
         steps.append("'%' 뒤 텍스트를 표준입력으로 전달")
-    summary_core = [s for s in steps if "디렉터리로 이동" not in s and not s.startswith("'%'")] or steps
+    summary_core = [s for s in steps if not re.search(r"디렉터리로 이동$|초 대기$|^'%'", s)] or steps
     summary = summary_core[0] if summary_core else "명령 실행"
     summary = re.sub(r"^(성공하면|실패하면|그다음|결과를 넘겨) → ", "", summary)
     if len(summary_core) > 1:
@@ -597,6 +612,7 @@ def _build_job(line_no: int, raw: str, text: str, source: str, has_user: bool,
         job.schedule_text = describe_schedule(sched)
         tz = env.get("CRON_TZ") or env.get("TZ")
         job.next_runs = [d.isoformat() for d in next_runs(sched, next_count, now=now, tz=tz)]
+        job.today_runs = runs_on_day(sched, now=now, tz=tz)
     except CronParseError as e:
         job.error = str(e)
     d = describe_command(cmd)
