@@ -30,10 +30,10 @@ Hermes가 돌아가는 머신에서:
 
 ```bash
 # 방법 1) GitHub에서 설치
-hermes plugins install <owner>/crontab-monitor --enable
+hermes plugins install bamtu/crontab-monitor --enable
 
 # 방법 2) 개발용: 체크아웃을 링크
-git clone https://github.com/<owner>/crontab-monitor ~/src/crontab-monitor
+git clone https://github.com/bamtu/crontab-monitor ~/src/crontab-monitor
 ln -s ~/src/crontab-monitor ~/.hermes/plugins/crontab-monitor
 hermes plugins enable crontab-monitor
 ```
