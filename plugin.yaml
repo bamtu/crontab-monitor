@@ -1,7 +1,8 @@
 name: crontab-monitor
 version: 0.2.0
 description: "Show the cron jobs (crontab -l) of the Hermes host in the Webapp, with plain-English schedules, failure status, a 7-day view and an on/off switch per job."
-author: "crontab-monitor contributors"
+author: "bamtu"
+requires_hermes: ">=0.22.6"
 provides_tools:
   - crontab_list
   - crontab_explain

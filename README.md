@@ -12,11 +12,15 @@ A Hermes plugin that shows the cron jobs of the Hermes host in the Webapp.
 - 7-day × 24-hour view of when jobs run
 - Next run, last run and configuration warnings
 
-## Scope
+## What it accesses
 
-- The on/off switch only comments or uncomments one line of the gateway user's own crontab. It checks the line is unchanged first and keeps a backup of the previous crontab. System crontabs are read-only.
-- Run history is read from the local cron log.
-- No network requests. Python standard library only.
+- **Commands:** `crontab -l` and `journalctl` to read; `crontab -` to write, only when you flip a job's switch. Run as argument lists, never through a shell.
+- **Reads:** `/etc/crontab`, `/etc/cron.d/*`, the `/etc/cron.{hourly,daily,weekly,monthly}` folder listings, the cron log (the journal, or the last 4 MB of `/var/log/syslog`, `/var/log/cron.log` or `/var/log/cron`), and whether each job's script exists and is executable.
+- **Writes:** the switch comments or uncomments one line of the gateway user's own crontab, after checking the line is unchanged. The previous crontab is saved first to `~/.hermes/crontab-monitor/backups/` (last 20 kept). System crontabs are never written.
+- **Does not:** make network requests, read credentials, create, delete or run jobs, or start background processes.
+- **Agent tools:** results of `crontab_list` and `crontab_explain` include job commands, which may contain secrets such as tokens in URLs. Like any tool result, they are sent to your model provider and saved in the session history.
+
+Python standard library only.
 
 ## Files
 
